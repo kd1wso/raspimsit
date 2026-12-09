@@ -1,0 +1,178 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const root = path.resolve(__dirname, '..');
+const app = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
+const dates = fs.readFileSync(path.join(root, 'js/dates.js'), 'utf8').replace(/^export /gm, '');
+const storageKey = 'rasp-schedule-selection';
+const selection = { mode: 'groups', form: 'очная', entity: 'group-b', date: '2026-12-14' };
+
+// Run the real initialization, loading, navigation and event handlers. Only visual
+// rendering is stubbed so these regression checks need no browser dependencies.
+async function open({ storage = new Map(), search = '', storageBlocked = false, historyBlocked = false, index, today = '2026-12-09' } = {}) {
+  const nodes = new Map();
+  const node = (id) => {
+    if (!nodes.has(id)) nodes.set(id, {
+      value: '', handlers: {},
+      addEventListener(type, handler) { this.handlers[type] = handler; },
+      removeAttribute(name) { delete this[name]; },
+      scrollIntoView() {}
+    });
+    return nodes.get(id);
+  };
+  const location = new URL(`https://example.test/?${search}#schedule`);
+  const entry = (slug, studyForm) => ({ slug, name: slug, studyForm, scraped: true });
+  const fixtureIndex = index || {
+    entities: {
+      groups: [entry('group-a', 'очная'), entry('group-b', 'очная')],
+      teachers: [entry('teacher-a')], rooms: [entry('room-a')]
+    }, studyForms: ['очная']
+  };
+  const sandbox = {
+    URLSearchParams, URL, console,
+    setInterval() {},
+    document: { getElementById: node, querySelectorAll: () => [], addEventListener() {} },
+    window: { location, history: { replaceState(_state, _title, url) {
+      if (historyBlocked) throw new Error('History blocked');
+      location.href = new URL(url, location).href;
+    } } },
+    localStorage: {
+      getItem(key) {
+        if (storageBlocked) throw new Error('Storage blocked');
+        return storage.get(key) ?? null;
+      },
+      setItem(key, value) {
+        if (storageBlocked) throw new Error('Storage blocked');
+        storage.set(key, value);
+      }
+    },
+    fixtureIndex
+  };
+  const context = vm.createContext(sandbox);
+  const body = app.slice(app.indexOf('const MODES =')).replace(/^init\(\);$/m, '');
+  vm.runInContext(`${dates}\n${body}\n
+    setModeUI = populateForms = renderEntityList = renderEntityChrome =
+    updateUpdatePill = hideContent = hideState = updatePickerNote = showState =
+    showContent = renderAll = renderSummary = renderWeek = renderUpcoming = closePopup = () => {};
+    fetchJson = async (file) => file.startsWith('data/index.json') ? fixtureIndex : {
+      range: { start: '2026-11-01', end: '2026-11-30' },
+      lessons: [{ date: '2026-11-02' }]
+    };
+    globalThis.api = { state, init, shiftWeek, goToToday, switchMode, selectEntity, defaultWeekStart };
+  `, context);
+  const api = context.api;
+  api.state.today.date = today;
+  await api.init();
+  assert.ok(api.state.data, 'schedule loaded successfully');
+  return { ...api, nodes, storage, location };
+}
+
+const stored = (value = selection) => new Map([[storageKey, JSON.stringify(value)]]);
+const saved = (page) => JSON.parse(page.storage.get(storageKey));
+
+test('first visit opens the current December week even if the data ends in November', async () => {
+  const page = await open();
+  assert.equal(page.state.weekStart, '2026-12-07');
+  assert.equal(saved(page).date, '2026-12-07');
+});
+
+test('week, group and study form survive a new visit to the base URL', async () => {
+  const page = await open({ storage: stored() });
+  assert.equal(page.state.weekStart, selection.date);
+  assert.equal(page.state.entity.slug, selection.entity);
+  assert.equal(page.state.form, selection.form);
+});
+
+test('arrows and the mobile date picker save before a new visit', async () => {
+  const page = await open({ storage: stored() });
+  page.shiftWeek(1);
+  assert.equal(saved(page).date, '2026-12-21');
+  page.shiftWeek(-1);
+  assert.equal(saved(page).date, '2026-12-14');
+  page.nodes.get('date-jump').value = '2026-12-31';
+  page.nodes.get('date-jump').handlers.change();
+  assert.equal(saved(page).date, '2026-12-28');
+  const reopened = await open({ storage: page.storage });
+  assert.equal(reopened.state.weekStart, '2026-12-28');
+});
+
+test('Today saves the current week', async () => {
+  const page = await open({ storage: stored() });
+  page.goToToday();
+  assert.equal(saved(page).date, '2026-12-07');
+  const reopened = await open({ storage: page.storage });
+  assert.equal(reopened.state.weekStart, '2026-12-07');
+});
+
+test('explicit shared links take precedence without inheriting a different saved group', async () => {
+  const page = await open({ storage: stored(), search: 'mode=teachers&entity=teacher-a&date=2026-12-23' });
+  assert.equal(page.state.mode, 'teachers');
+  assert.equal(page.state.entity.slug, 'teacher-a');
+  assert.equal(page.state.weekStart, '2026-12-21');
+  assert.equal(saved(page).form, '');
+  const partialLink = await open({ storage: stored(), search: 'date=2026-12-23' });
+  assert.equal(partialLink.state.entity.slug, 'group-a');
+});
+
+test('unrelated query parameters still allow restoring the selection', async () => {
+  const page = await open({ storage: stored(), search: 'utm_source=mobile' });
+  assert.equal(page.state.weekStart, selection.date);
+  assert.equal(page.state.entity.slug, selection.entity);
+});
+
+test('changing group or mode also persists the selection', async () => {
+  const page = await open();
+  await page.selectEntity(page.state.index.entities.groups[1]);
+  assert.equal(saved(page).entity, 'group-b');
+  await page.switchMode('rooms');
+  const reopened = await open({ storage: page.storage });
+  assert.equal(reopened.state.mode, 'rooms');
+  assert.equal(reopened.state.entity.slug, 'room-a');
+});
+
+test('blocked storage does not prevent loading, navigation or URL updates', async () => {
+  const page = await open({ storageBlocked: true });
+  page.shiftWeek(1);
+  assert.equal(page.state.weekStart, '2026-12-14');
+  assert.equal(page.location.search.includes('date=2026-12-14'), true);
+});
+
+test('blocked history and unchanged URLs do not prevent saving', async () => {
+  const page = await open({ historyBlocked: true });
+  page.shiftWeek(1);
+  assert.equal(saved(page).date, '2026-12-14');
+  const unchanged = await open({ search: 'mode=groups&entity=group-a&date=2026-12-14' });
+  assert.equal(saved(unchanged).date, '2026-12-14');
+  assert.equal(unchanged.location.hash, '#schedule');
+});
+
+test('invalid saved data and removed groups fall back safely', async () => {
+  for (const value of ['invalid json', 'null', '[]', '{"mode":"toString","date":4,"entity":{}}']) {
+    const page = await open({ storage: new Map([[storageKey, value]]) });
+    assert.equal(page.state.mode, 'groups');
+    assert.equal(page.state.weekStart, '2026-12-07');
+  }
+  const page = await open({ storage: stored({ ...selection, entity: 'removed-group', date: 'bad' }) });
+  assert.equal(page.state.entity.slug, 'group-a');
+  assert.equal(page.state.weekStart, '2026-12-07');
+});
+
+test('saved weeks remain correct across a year boundary', async () => {
+  const page = await open({ storage: stored({ ...selection, date: '2026-12-28' }) });
+  page.shiftWeek(1);
+  assert.equal(saved(page).date, '2027-01-04');
+  const reopened = await open({ storage: page.storage, today: '2027-01-06' });
+  assert.equal(reopened.state.weekStart, '2027-01-04');
+});
+
+test('the standalone page contains exactly the same application code', () => {
+  const offline = fs.readFileSync(path.join(root, 'rasp-imsit-offline.html'), 'utf8');
+  const body = app.slice(app.indexOf('const MODES ='));
+  assert.equal(offline.split(body).length, 2);
+  for (const [, script] of offline.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+    assert.doesNotThrow(() => new vm.Script(script));
+  }
+});

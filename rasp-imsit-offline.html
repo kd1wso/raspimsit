@@ -2495,6 +2495,7 @@ const MODE_ORDER = ["groups", "teachers", "rooms"];
 const MAX_OPTIONS = 500;
 const UPCOMING_LIMIT = 6;
 const DAY_FORMS = ["день", "дня", "дней"];
+const SELECTION_STORAGE_KEY = "rasp-schedule-selection";
 
 const dom = Object.fromEntries(
   [
@@ -2664,24 +2665,54 @@ function startClock() {
 
 function readParams() {
   const params = new URLSearchParams(window.location.search);
-  const mode = params.get("mode");
+  let saved = {};
+
+  // An explicit schedule link takes priority over this browser's last selection.
+  if (!["mode", "form", "entity", "date"].some((key) => params.has(key))) {
+    try {
+      const value = JSON.parse(localStorage.getItem(SELECTION_STORAGE_KEY));
+      if (value && typeof value === "object" && !Array.isArray(value)) saved = value;
+    } catch {
+      // Storage may be unavailable or contain an invalid value.
+    }
+  }
+
+  const read = (key) => {
+    const value = params.get(key) ?? saved[key];
+    return typeof value === "string" ? value : "";
+  };
+  const mode = read("mode");
   return {
-    mode: MODES[mode] ? mode : "",
-    form: params.get("form") || "",
-    entity: params.get("entity") || "",
-    date: params.get("date") || ""
+    mode: MODE_ORDER.includes(mode) ? mode : "",
+    form: read("form"),
+    entity: read("entity"),
+    date: read("date")
   };
 }
 
 function writeParams() {
   if (!state.index) return;
+
+  if (state.entity?.slug && isIsoDate(state.weekStart)) {
+    try {
+      localStorage.setItem(SELECTION_STORAGE_KEY, JSON.stringify({
+        mode: state.mode,
+        form: state.mode === "groups" ? state.form : "",
+        entity: state.entity.slug,
+        date: state.weekStart
+      }));
+    } catch {
+      // Navigation still works when the browser blocks storage.
+    }
+  }
+
   const params = new URLSearchParams();
   params.set("mode", state.mode);
   if (state.mode === "groups" && state.form) params.set("form", state.form);
   if (state.entity?.slug) params.set("entity", state.entity.slug);
   if (state.weekStart) params.set("date", state.weekStart);
-  const next = `${window.location.pathname}?${params.toString()}`;
-  if (next === `${window.location.pathname}${window.location.search}`) return;
+  const next = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
+  if (next === `${window.location.pathname}${window.location.search}${window.location.hash}`) return;
   try {
     window.history.replaceState(null, "", next);
   } catch {
@@ -3634,14 +3665,8 @@ function closeLessonDialog() {
   if (dom["lesson-dialog"].open) dom["lesson-dialog"].close();
 }
 
-function defaultWeekStart(data) {
-  const range = data?.range;
-  const today = state.today.date;
-  if (range?.start && range?.end && today >= range.start && today <= range.end) {
-    return mondayOf(today);
-  }
-  const first = data?.lessons?.[0]?.date || range?.start || today;
-  return mondayOf(first) || mondayOf(today);
+function defaultWeekStart() {
+  return mondayOf(state.today.date);
 }
 
 function populateDateLimits() {
