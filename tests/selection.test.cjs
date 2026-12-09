@@ -14,12 +14,14 @@ const selection = { mode: 'groups', form: 'очная', entity: 'group-b', date:
 // rendering is stubbed so these regression checks need no browser dependencies.
 async function open({ storage = new Map(), search = '', storageBlocked = false, historyBlocked = false, index, today = '2026-12-09' } = {}) {
   const nodes = new Map();
+  const fetchedFiles = [];
   const node = (id) => {
     if (!nodes.has(id)) nodes.set(id, {
       value: '', handlers: {},
       addEventListener(type, handler) { this.handlers[type] = handler; },
       removeAttribute(name) { delete this[name]; },
-      scrollIntoView() {}
+      scrollIntoView() {},
+      replaceChildren() {}
     });
     return nodes.get(id);
   };
@@ -49,36 +51,62 @@ async function open({ storage = new Map(), search = '', storageBlocked = false, 
         storage.set(key, value);
       }
     },
-    fixtureIndex
+    fixtureIndex, fetchedFiles
   };
   const context = vm.createContext(sandbox);
   const body = app.slice(app.indexOf('const MODES =')).replace(/^init\(\);$/m, '');
   vm.runInContext(`${dates}\n${body}\n
     setModeUI = populateForms = renderEntityList = renderEntityChrome =
-    updateUpdatePill = hideContent = hideState = updatePickerNote = showState =
+    updateUpdatePill = hideState = updatePickerNote =
     showContent = renderAll = renderSummary = renderWeek = renderUpcoming = closePopup = () => {};
-    fetchJson = async (file) => file.startsWith('data/index.json') ? fixtureIndex : {
-      range: { start: '2026-11-01', end: '2026-11-30' },
-      lessons: [{ date: '2026-11-02' }]
+    showState = ({ title, text, kind }) => {
+      dom['state-title'].textContent = title;
+      dom['state-text'].textContent = text;
+      dom['state-card'].kind = kind;
     };
-    globalThis.api = { state, init, shiftWeek, goToToday, switchMode, selectEntity, defaultWeekStart };
+    fetchJson = async (file) => {
+      fetchedFiles.push(file);
+      return file.startsWith('data/index.json') ? fixtureIndex : {
+        range: { start: '2026-11-01', end: '2026-11-30' },
+        lessons: [{ date: '2026-11-02' }]
+      };
+    };
+    globalThis.api = { state, init, shiftWeek, goToToday, switchMode, selectEntity, defaultWeekStart, loadIndex };
   `, context);
   const api = context.api;
   api.state.today.date = today;
   await api.init();
-  assert.ok(api.state.data, 'schedule loaded successfully');
-  return { ...api, nodes, storage, location };
+  assert.ok(api.state.index, 'catalog loaded successfully');
+  assert.notEqual(nodes.get('state-card')?.kind, 'error');
+  if (api.state.entity) assert.ok(api.state.data, 'schedule loaded successfully');
+  return { ...api, nodes, storage, location, fetchedFiles };
 }
 
 const stored = (value = selection) => new Map([[storageKey, JSON.stringify(value)]]);
 const saved = (page) => JSON.parse(page.storage.get(storageKey));
 
-test('first visit opens 25-SPO-OIBAS-02 in the current week even if data ends in November', async () => {
+test('first visit asks for a group without creating a saved default', async () => {
   const page = await open();
-  assert.equal(page.state.weekStart, '2026-12-07');
-  assert.equal(saved(page).date, '2026-12-07');
+  assert.equal(page.state.entity, null);
+  assert.equal(page.state.data, null);
+  assert.equal(page.storage.has(storageKey), false);
+  assert.equal(page.nodes.get('entity-input').value, '');
+  assert.equal(page.nodes.get('state-title').textContent, 'Выберите группу');
+  assert.equal(page.nodes.get('week-section').hidden, true);
+  assert.deepEqual(page.fetchedFiles, ['data/index.json']);
+  await page.loadIndex({ fresh: true });
+  assert.equal(page.state.entity, null);
+  assert.deepEqual(page.fetchedFiles, ['data/index.json', 'data/index.json']);
+});
+
+test('an explicitly selected group is loaded and saved', async () => {
+  const page = await open();
+  await page.selectEntity(page.state.index.entities.groups[2]);
   assert.equal(page.state.entity.slug, '25-spo-oibas-02');
   assert.equal(saved(page).entity, '25-spo-oibas-02');
+  assert.equal(saved(page).date, '2026-12-07');
+  const reopened = await open({ storage: page.storage });
+  assert.equal(reopened.state.entity.slug, '25-spo-oibas-02');
 });
 
 test('week, group and study form survive a new visit to the base URL', async () => {
@@ -116,7 +144,7 @@ test('explicit shared links take precedence without inheriting a different saved
   assert.equal(page.state.weekStart, '2026-12-21');
   assert.equal(saved(page).form, '');
   const partialLink = await open({ storage: stored(), search: 'date=2026-12-23' });
-  assert.equal(partialLink.state.entity.slug, '25-spo-oibas-02');
+  assert.equal(partialLink.state.entity, null);
 });
 
 test('unrelated query parameters still allow restoring the selection', async () => {
@@ -137,6 +165,8 @@ test('changing group or mode also persists the selection', async () => {
 
 test('blocked storage does not prevent loading, navigation or URL updates', async () => {
   const page = await open({ storageBlocked: true });
+  assert.equal(page.state.entity, null);
+  await page.selectEntity(page.state.index.entities.groups[1]);
   page.shiftWeek(1);
   assert.equal(page.state.weekStart, '2026-12-14');
   assert.equal(page.location.search.includes('date=2026-12-14'), true);
@@ -144,6 +174,7 @@ test('blocked storage does not prevent loading, navigation or URL updates', asyn
 
 test('blocked history and unchanged URLs do not prevent saving', async () => {
   const page = await open({ historyBlocked: true });
+  await page.selectEntity(page.state.index.entities.groups[1]);
   page.shiftWeek(1);
   assert.equal(saved(page).date, '2026-12-14');
   const unchanged = await open({ search: 'mode=groups&entity=group-a&date=2026-12-14' });
@@ -155,11 +186,12 @@ test('invalid saved data and removed groups fall back safely', async () => {
   for (const value of ['invalid json', 'null', '[]', '{"mode":"toString","date":4,"entity":{}}']) {
     const page = await open({ storage: new Map([[storageKey, value]]) });
     assert.equal(page.state.mode, 'groups');
-    assert.equal(page.state.weekStart, '2026-12-07');
+    assert.equal(page.state.entity, null);
+    assert.equal(page.state.data, null);
   }
   const page = await open({ storage: stored({ ...selection, entity: 'removed-group', date: 'bad' }) });
-  assert.equal(page.state.entity.slug, '25-spo-oibas-02');
-  assert.equal(page.state.weekStart, '2026-12-07');
+  assert.equal(page.state.entity, null);
+  assert.equal(page.state.data, null);
 });
 
 test('saved weeks remain correct across a year boundary', async () => {
@@ -229,7 +261,7 @@ test('the published catalog contains the three requested groups and their teache
 test('old saved selections recover to available schedules in the restricted catalog', async () => {
   const index = JSON.parse(fs.readFileSync(path.join(root, 'data/index.json'), 'utf8'));
   const group = await open({ index, storage: stored({ ...selection, form: 'заочная', entity: '23-ivt-01' }) });
-  assert.equal(group.state.entity.slug, '25-spo-oibas-02');
+  assert.equal(group.state.entity, null);
   const teacher = await open({ index, storage: stored({ ...selection, mode: 'teachers', entity: 'kapustin-s-a' }) });
   assert.ok(index.entities.teachers.some((entry) => entry.slug === teacher.state.entity.slug));
   const direct = await open({ index, search: 'mode=teachers&entity=samsonov-a-a' });
@@ -237,14 +269,28 @@ test('old saved selections recover to available schedules in the restricted cata
 });
 
 
-test('new groups can be opened directly while group 02 remains the default', async () => {
+test('all groups can be opened directly and restored after selection', async () => {
   const index = JSON.parse(fs.readFileSync(path.join(root, 'data/index.json'), 'utf8'));
   const firstVisit = await open({ index });
-  assert.equal(firstVisit.state.entity.slug, '25-spo-oibas-02');
-  for (const entity of ['25-spo-oibas-01', '25-spo-oibas-03']) {
+  assert.equal(firstVisit.state.entity, null);
+  for (const entity of ['25-spo-oibas-01', '25-spo-oibas-02', '25-spo-oibas-03']) {
     const page = await open({ index, search: `mode=groups&entity=${entity}` });
     assert.equal(page.state.entity.slug, entity);
     const reopened = await open({ index, storage: page.storage });
     assert.equal(reopened.state.entity.slug, entity);
   }
+});
+
+
+test('changing the study form or returning to groups waits for a group choice', async () => {
+  const page = await open();
+  page.nodes.get('study-form').value = 'очная';
+  page.nodes.get('study-form').handlers.change();
+  assert.equal(page.state.entity, null);
+  assert.equal(page.storage.has(storageKey), false);
+  await page.switchMode('teachers');
+  assert.equal(page.state.entity.slug, 'teacher-a');
+  await page.switchMode('groups');
+  assert.equal(page.state.entity, null);
+  assert.equal(page.nodes.get('state-title').textContent, 'Выберите группу');
 });

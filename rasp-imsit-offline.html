@@ -2492,7 +2492,6 @@ const MODES = {
 };
 
 const MODE_ORDER = ["groups", "teachers", "rooms"];
-const DEFAULT_GROUP_SLUG = "25-spo-oibas-02";
 const MAX_OPTIONS = 500;
 const UPCOMING_LIMIT = 6;
 const DAY_FORMS = ["день", "дня", "дней"];
@@ -2605,8 +2604,11 @@ function bindEvents() {
     const current = state.entity
       ? entries.find((entry) => entry.slug === state.entity.slug)
       : null;
-    const next = current || entries.find((entry) => entry.scraped) || entries[0] || null;
-    if (next) selectEntity(next);
+    if (entries.length && !current) {
+      showGroupPicker();
+      return;
+    }
+    if (current) selectEntity(current);
     else handleEmptyMode();
   });
 
@@ -2751,9 +2753,13 @@ async function loadIndex({ fresh = false, initialSlug = "" } = {}) {
     const wanted = [initialSlug, state.entity?.slug].find(
       (slug) => slug && entries.some((entry) => entry.slug === slug)
     );
+    if (state.mode === "groups" && !wanted) {
+      showGroupPicker();
+      return true;
+    }
+
     const entry =
       entries.find((item) => item.slug === wanted) ||
-      entries.find((item) => state.mode === "groups" && item.slug === DEFAULT_GROUP_SLUG) ||
       entries.find((item) => item.scraped) ||
       entries[0];
 
@@ -2942,10 +2948,13 @@ async function switchMode(mode) {
     return;
   }
 
-  const entry =
-    entries.find((item) => state.mode === "groups" && item.slug === DEFAULT_GROUP_SLUG) ||
-    entries.find((item) => item.scraped) ||
-    entries[0];
+  if (state.mode === "groups") {
+    showGroupPicker();
+    writeParams();
+    return;
+  }
+
+  const entry = entries.find((item) => item.scraped) || entries[0];
   await selectEntity(entry);
 }
 
@@ -3773,6 +3782,16 @@ async function refresh() {
     button.disabled = false;
     dom["update-pill"].classList.remove("is-busy");
   }
+}
+
+function showGroupPicker() {
+  clearEntityContent();
+  showState({
+    kind: "empty",
+    title: "Выберите группу",
+    text: "Начните вводить название группы или выберите её из списка, чтобы открыть расписание."
+  });
+  updatePickerNote();
 }
 
 function handleEmptyMode() {
