@@ -43,6 +43,7 @@ const MODES = {
 };
 
 const MODE_ORDER = ["groups", "teachers", "rooms"];
+const DEFAULT_GROUP_SLUG = "25-spo-oibas-02";
 const MAX_OPTIONS = 500;
 const UPCOMING_LIMIT = 6;
 const DAY_FORMS = ["день", "дня", "дней"];
@@ -303,6 +304,7 @@ async function loadIndex({ fresh = false, initialSlug = "" } = {}) {
     );
     const entry =
       entries.find((item) => item.slug === wanted) ||
+      entries.find((item) => state.mode === "groups" && item.slug === DEFAULT_GROUP_SLUG) ||
       entries.find((item) => item.scraped) ||
       entries[0];
 
@@ -491,7 +493,10 @@ async function switchMode(mode) {
     return;
   }
 
-  const entry = entries.find((item) => item.scraped) || entries[0];
+  const entry =
+    entries.find((item) => state.mode === "groups" && item.slug === DEFAULT_GROUP_SLUG) ||
+    entries.find((item) => item.scraped) ||
+    entries[0];
   await selectEntity(entry);
 }
 

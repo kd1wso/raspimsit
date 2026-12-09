@@ -27,7 +27,7 @@ async function open({ storage = new Map(), search = '', storageBlocked = false, 
   const entry = (slug, studyForm) => ({ slug, name: slug, studyForm, scraped: true });
   const fixtureIndex = index || {
     entities: {
-      groups: [entry('group-a', 'очная'), entry('group-b', 'очная')],
+      groups: [entry('group-a', 'очная'), entry('group-b', 'очная'), entry('25-spo-oibas-02', 'очная')],
       teachers: [entry('teacher-a')], rooms: [entry('room-a')]
     }, studyForms: ['очная']
   };
@@ -73,10 +73,12 @@ async function open({ storage = new Map(), search = '', storageBlocked = false, 
 const stored = (value = selection) => new Map([[storageKey, JSON.stringify(value)]]);
 const saved = (page) => JSON.parse(page.storage.get(storageKey));
 
-test('first visit opens the current December week even if the data ends in November', async () => {
+test('first visit opens 25-SPO-OIBAS-02 in the current week even if data ends in November', async () => {
   const page = await open();
   assert.equal(page.state.weekStart, '2026-12-07');
   assert.equal(saved(page).date, '2026-12-07');
+  assert.equal(page.state.entity.slug, '25-spo-oibas-02');
+  assert.equal(saved(page).entity, '25-spo-oibas-02');
 });
 
 test('week, group and study form survive a new visit to the base URL', async () => {
@@ -114,7 +116,7 @@ test('explicit shared links take precedence without inheriting a different saved
   assert.equal(page.state.weekStart, '2026-12-21');
   assert.equal(saved(page).form, '');
   const partialLink = await open({ storage: stored(), search: 'date=2026-12-23' });
-  assert.equal(partialLink.state.entity.slug, 'group-a');
+  assert.equal(partialLink.state.entity.slug, '25-spo-oibas-02');
 });
 
 test('unrelated query parameters still allow restoring the selection', async () => {
@@ -156,7 +158,7 @@ test('invalid saved data and removed groups fall back safely', async () => {
     assert.equal(page.state.weekStart, '2026-12-07');
   }
   const page = await open({ storage: stored({ ...selection, entity: 'removed-group', date: 'bad' }) });
-  assert.equal(page.state.entity.slug, 'group-a');
+  assert.equal(page.state.entity.slug, '25-spo-oibas-02');
   assert.equal(page.state.weekStart, '2026-12-07');
 });
 
