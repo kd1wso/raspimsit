@@ -179,19 +179,23 @@ test('the standalone page contains exactly the same application code', () => {
   }
 });
 
-test('the published catalog contains only the target group and its teachers and rooms', () => {
+test('the published catalog contains the three requested groups and their teachers and rooms', () => {
   const read = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
   const index = read('data/index.json');
   const group = read('data/groups/25-spo-oibas-02.json');
-  assert.deepEqual(index.entities.groups.map((entry) => entry.slug), ['25-spo-oibas-02']);
+  assert.deepEqual(index.entities.groups.map((entry) => entry.slug), ['25-spo-oibas-01', '25-spo-oibas-02', '25-spo-oibas-03']);
+  const groups = index.entities.groups.map((entry) => read(`data/${entry.file}`));
+  const allLessons = groups.flatMap((data) => data.lessons);
+  const groupNames = groups.map((data) => data.entity.name);
+  assert.ok(groups.every((data) => data.lessons.length === 741));
   assert.deepEqual(index.studyForms, ['очная']);
   const groupTeachers = [...new Set(group.lessons.map((lesson) => lesson.teacher))].filter((name) => name && name !== '—').sort();
   assert.equal(groupTeachers.length, 9);
-  assert.deepEqual(index.entities.teachers.map((entry) => entry.name).sort(), groupTeachers);
+  assert.deepEqual(index.entities.teachers.map((entry) => entry.name).sort(), [...new Set(allLessons.map((lesson) => lesson.teacher))].filter((name) => name && name !== '—').sort());
   assert.ok(groupTeachers.includes('Самсонов А.А.'));
   assert.ok(group.lessons.filter((lesson) => lesson.subject === 'Информатика').every((lesson) => lesson.teacher === 'Самсонов А.А.'));
   assert.ok(group.lessons.filter((lesson) => lesson.subject === 'История').every((lesson) => lesson.teacher === '—'));
-  assert.deepEqual(index.entities.rooms.map((entry) => entry.name).sort(), [...new Set(group.lessons.map((lesson) => lesson.room))].sort());
+  assert.deepEqual(index.entities.rooms.map((entry) => entry.name).sort(), [...new Set(allLessons.map((lesson) => lesson.room))].sort());
 
   const offline = fs.readFileSync(path.join(root, 'rasp-imsit-offline.html'), 'utf8');
   const dataLine = offline.split('\n').find((line) => line.startsWith('const __RASP_DATA__ = '));
@@ -212,10 +216,10 @@ test('the published catalog contains only the target group and its teachers and 
       assert.equal(entry.lessonCount, data.lessons.length);
       assert.equal(entry.days, new Set(data.lessons.map((lesson) => lesson.date)).size);
       assert.equal(data.stats.lessons, data.lessons.length);
-      assert.ok(data.lessons.every((lesson) => lesson.groups === group.entity.name));
+      assert.ok(data.lessons.every((lesson) => groupNames.includes(lesson.groups)));
       if (mode !== 'groups') {
         const field = mode === 'teachers' ? 'teacher' : 'room';
-        assert.deepEqual(data.lessons, group.lessons.filter((lesson) => lesson[field] === entry.name));
+        assert.deepEqual(data.lessons, allLessons.filter((lesson) => lesson[field] === entry.name));
       }
     }
   }
@@ -230,4 +234,17 @@ test('old saved selections recover to available schedules in the restricted cata
   assert.ok(index.entities.teachers.some((entry) => entry.slug === teacher.state.entity.slug));
   const direct = await open({ index, search: 'mode=teachers&entity=samsonov-a-a' });
   assert.equal(direct.state.entity.name, 'Самсонов А.А.');
+});
+
+
+test('new groups can be opened directly while group 02 remains the default', async () => {
+  const index = JSON.parse(fs.readFileSync(path.join(root, 'data/index.json'), 'utf8'));
+  const firstVisit = await open({ index });
+  assert.equal(firstVisit.state.entity.slug, '25-spo-oibas-02');
+  for (const entity of ['25-spo-oibas-01', '25-spo-oibas-03']) {
+    const page = await open({ index, search: `mode=groups&entity=${entity}` });
+    assert.equal(page.state.entity.slug, entity);
+    const reopened = await open({ index, storage: page.storage });
+    assert.equal(reopened.state.entity.slug, entity);
+  }
 });
