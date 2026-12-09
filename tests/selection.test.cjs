@@ -178,3 +178,56 @@ test('the standalone page contains exactly the same application code', () => {
     assert.doesNotThrow(() => new vm.Script(script));
   }
 });
+
+test('the published catalog contains only the target group and its teachers and rooms', () => {
+  const read = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+  const index = read('data/index.json');
+  const group = read('data/groups/25-spo-oibas-02.json');
+  assert.deepEqual(index.entities.groups.map((entry) => entry.slug), ['25-spo-oibas-02']);
+  assert.deepEqual(index.studyForms, ['очная']);
+  const groupTeachers = [...new Set(group.lessons.map((lesson) => lesson.teacher))].filter((name) => name && name !== '—').sort();
+  assert.equal(groupTeachers.length, 9);
+  assert.deepEqual(index.entities.teachers.map((entry) => entry.name).sort(), groupTeachers);
+  assert.ok(groupTeachers.includes('Самсонов А.А.'));
+  assert.ok(group.lessons.filter((lesson) => lesson.subject === 'Информатика').every((lesson) => lesson.teacher === 'Самсонов А.А.'));
+  assert.ok(group.lessons.filter((lesson) => lesson.subject === 'История').every((lesson) => lesson.teacher === '—'));
+  assert.deepEqual(index.entities.rooms.map((entry) => entry.name).sort(), [...new Set(group.lessons.map((lesson) => lesson.room))].sort());
+
+  const offline = fs.readFileSync(path.join(root, 'rasp-imsit-offline.html'), 'utf8');
+  const dataLine = offline.split('\n').find((line) => line.startsWith('const __RASP_DATA__ = '));
+  const embedded = JSON.parse(dataLine.slice('const __RASP_DATA__ = '.length, -1));
+  const expectedFiles = ['data/index.json'];
+  assert.deepEqual(embedded['data/index.json'], index);
+  for (const [mode, entries] of Object.entries(index.entities)) {
+    assert.deepEqual(index.counts[mode], { total: entries.length, scraped: entries.length });
+    assert.deepEqual(fs.readdirSync(path.join(root, 'data', mode)).sort(), entries.map((entry) => path.basename(entry.file)).sort());
+    for (const entry of entries) {
+      const file = `data/${entry.file}`;
+      expectedFiles.push(file);
+      const data = read(file);
+      assert.deepEqual(embedded[file], data);
+      assert.equal(data.entity.name, entry.name);
+      assert.equal(data.entity.slug, entry.slug);
+      assert.equal(entry.scraped, true);
+      assert.equal(entry.lessonCount, data.lessons.length);
+      assert.equal(entry.days, new Set(data.lessons.map((lesson) => lesson.date)).size);
+      assert.equal(data.stats.lessons, data.lessons.length);
+      assert.ok(data.lessons.every((lesson) => lesson.groups === group.entity.name));
+      if (mode !== 'groups') {
+        const field = mode === 'teachers' ? 'teacher' : 'room';
+        assert.deepEqual(data.lessons, group.lessons.filter((lesson) => lesson[field] === entry.name));
+      }
+    }
+  }
+  assert.deepEqual(Object.keys(embedded).sort(), expectedFiles.sort());
+});
+
+test('old saved selections recover to available schedules in the restricted catalog', async () => {
+  const index = JSON.parse(fs.readFileSync(path.join(root, 'data/index.json'), 'utf8'));
+  const group = await open({ index, storage: stored({ ...selection, form: 'заочная', entity: '23-ivt-01' }) });
+  assert.equal(group.state.entity.slug, '25-spo-oibas-02');
+  const teacher = await open({ index, storage: stored({ ...selection, mode: 'teachers', entity: 'kapustin-s-a' }) });
+  assert.ok(index.entities.teachers.some((entry) => entry.slug === teacher.state.entity.slug));
+  const direct = await open({ index, search: 'mode=teachers&entity=samsonov-a-a' });
+  assert.equal(direct.state.entity.name, 'Самсонов А.А.');
+});
