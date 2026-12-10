@@ -1900,3 +1900,8 @@ select:focus,
     color: #444444;
   }
 }
+
+/* Live lesson status: not dependent on the week being viewed. */
+.live-label { color: #15966b; }
+.lesson-card--live { outline: 2px solid #15966b; outline-offset: -2px; background: color-mix(in srgb, var(--surface-solid) 92%, #15966b); }
+.lesson-live-badge { display: block; color: #15966b; font-size: 10px; font-weight: 800; margin-bottom: 7px; }

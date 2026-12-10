@@ -137,6 +137,7 @@ export function mskNow() {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    second: "2-digit",
     hourCycle: "h23"
   }).formatToParts(new Date());
   const lookup = Object.fromEntries(parts.map((part) => [part.type, part.value]));
@@ -146,6 +147,7 @@ export function mskNow() {
     date,
     time,
     minutes: timeToMinutes(time),
+    seconds: Number(lookup.second),
     weekday: weekdayIndex(date)
   };
 }

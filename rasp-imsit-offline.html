@@ -1922,6 +1922,11 @@ select:focus,
   }
 }
 
+/* Live lesson status: not dependent on the week being viewed. */
+.live-label { color: #15966b; }
+.lesson-card--live { outline: 2px solid #15966b; outline-offset: -2px; background: color-mix(in srgb, var(--surface-solid) 92%, #15966b); }
+.lesson-live-badge { display: block; color: #15966b; font-size: 10px; font-weight: 800; margin-bottom: 7px; }
+
 </style>
 </head>
 <body>
@@ -2283,6 +2288,7 @@ function mskNow() {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    second: "2-digit",
     hourCycle: "h23"
   }).formatToParts(new Date());
   const lookup = Object.fromEntries(parts.map((part) => [part.type, part.value]));
@@ -2292,6 +2298,7 @@ function mskNow() {
     date,
     time,
     minutes: timeToMinutes(time),
+    seconds: Number(lookup.second),
     weekday: weekdayIndex(date)
   };
 }
@@ -2656,14 +2663,17 @@ function bindEvents() {
 }
 
 function startClock() {
-  setInterval(() => {
-    if (!state.data) return;
-    const previousDate = state.today.date;
+  const tick = () => {
+    const previous = state.today;
     state.today = mskNow();
-    if (previousDate !== state.today.date) renderWeek();
+    if (!state.data) return;
+    if (previous.date !== state.today.date || previous.time !== state.today.time) renderWeek();
     renderSummary();
-    renderUpcoming();
-  }, 60000);
+    if (previous.date !== state.today.date || previous.time !== state.today.time) renderUpcoming();
+  };
+  setInterval(tick, 1000);
+  document.addEventListener("visibilitychange", tick);
+  window.addEventListener?.("focus", tick);
 }
 
 function readParams() {
@@ -3380,6 +3390,13 @@ function renderLessonCard(lesson) {
   const card = document.createElement("button");
   card.type = "button";
   card.className = `lesson-card lesson-card--${info.key}`;
+  if (isOngoing(lesson, state.today)) {
+    card.classList.add("lesson-card--live");
+    const badge = document.createElement("span");
+    badge.className = "lesson-live-badge";
+    badge.textContent = "● Сейчас идёт";
+    card.append(badge);
+  }
   card.title = `${formatTimeRange(lesson.start, lesson.end)} · ${lesson.subject || "Занятие"}`;
 
   const time = document.createElement("div");
@@ -3473,7 +3490,7 @@ function compareLessons(a, b) {
 function renderSummary() {
   if (!state.data) return;
 
-  const lessons = state.data.lessons;
+  const lessons = state.data.lessons.filter((lesson) => !isCancelled(lesson)).slice().sort(compareLessons);
   const today = state.today;
   const todayLessons = lessons.filter((lesson) => lesson.date === today.date).sort(compareLessons);
   const todayCurrent = todayLessons.find((lesson) => isOngoing(lesson, today));
@@ -3508,36 +3525,54 @@ function renderSummary() {
   const ongoing = lessons.find((lesson) => isOngoing(lesson, today));
   const upcoming = ongoing || lessons.find((lesson) => isAfterNow(lesson, today));
   if (upcoming) {
-    dom["next-label"].textContent = ongoing ? "Сейчас идёт" : "Следующая пара";
+    dom["next-label"].textContent = ongoing ? "● Сейчас идёт пара" : "Следующая пара";
+    dom["next-label"].classList.toggle("live-label", Boolean(ongoing));
     dom["next-value"].textContent = upcoming.subject || "Занятие";
     const when = ongoing
       ? upcoming.end
-        ? `до ${upcoming.end}`
+        ? `до ${upcoming.end} · осталось ${countdown(timeToMinutes(upcoming.end) * 60 - nowSeconds(today))}`
         : "сейчас идёт"
       : upcoming.start
         ? `${formatDayLabel(upcoming.date)} · ${upcoming.start}`
         : formatDayLabel(upcoming.date);
-    const place = upcoming.room ? ` · ${upcoming.room}` : "";
-    dom["next-note"].textContent = `${when}${place}`;
+    const place = upcoming.room && upcoming.room !== "—" ? ` · ауд. ${upcoming.room}` : "";
+    const teacher = upcoming.teacher && upcoming.teacher !== "—" ? ` · ${upcoming.teacher}` : "";
+    dom["next-note"].textContent = `${when}${place}${teacher}`;
     dom["next-note"].title = dom["next-note"].textContent;
     dom["next-note"].classList.add("summary-note--wrap");
   } else {
     dom["next-label"].textContent = "Следующая пара";
-    dom["next-value"].textContent = "—";
+    dom["next-label"].classList.remove("live-label");
+    dom["next-value"].textContent = "Сейчас пары нет";
     dom["next-note"].textContent = "занятий больше нет";
     dom["next-note"].classList.remove("summary-note--wrap");
   }
 }
 
+function isCancelled(lesson) {
+  return /отмен/i.test(lesson.status || "");
+}
+
+function nowSeconds(today) {
+  return today.minutes * 60 + (today.seconds || 0);
+}
+
+function countdown(seconds) {
+  const value = Math.max(0, Math.ceil(seconds));
+  const minutes = Math.floor(value / 60);
+  return `${minutes} мин ${String(value % 60).padStart(2, "0")} с`;
+}
+
 function isOngoing(lesson, today) {
-  if (lesson.date !== today.date) return false;
+  if (isCancelled(lesson) || lesson.date !== today.date) return false;
   const start = timeToMinutes(lesson.start);
-  if (start === null) return false;
   const end = timeToMinutes(lesson.end);
-  return start <= today.minutes && (end === null || today.minutes < end);
+  if (start === null || end === null || end <= start) return false;
+  return start * 60 <= nowSeconds(today) && nowSeconds(today) < end * 60;
 }
 
 function isAfterNow(lesson, today) {
+  if (isCancelled(lesson)) return false;
   if (lesson.date > today.date) return true;
   if (lesson.date < today.date) return false;
   const start = timeToMinutes(lesson.start);
