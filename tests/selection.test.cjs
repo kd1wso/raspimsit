@@ -211,23 +211,25 @@ test('the standalone page contains exactly the same application code', () => {
   }
 });
 
-test('the published catalog contains the three requested groups and their teachers and rooms', () => {
+test('the published catalog contains every group starting with 25 and their teachers and rooms', () => {
   const read = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
   const index = read('data/index.json');
   const group = read('data/groups/25-spo-oibas-02.json');
-  assert.deepEqual(index.entities.groups.map((entry) => entry.slug), ['25-spo-oibas-01', '25-spo-oibas-02', '25-spo-oibas-03']);
+  const expectedGroups = index.groupCatalog.sources.flatMap((source) => source.groups.map((name) => ({ name, studyForm: source.studyForm }))).sort((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(index.entities.groups.map(({ name, studyForm }) => ({ name, studyForm })).sort((a, b) => a.name.localeCompare(b.name)), expectedGroups);
   const groups = index.entities.groups.map((entry) => read(`data/${entry.file}`));
   const allLessons = groups.flatMap((data) => data.lessons);
   const groupNames = groups.map((data) => data.entity.name);
-  assert.ok(groups.every((data) => data.lessons.length === 741));
-  assert.deepEqual(index.studyForms, ['очная']);
+  assert.equal(groups.length, 136);
+  assert.ok(groups.every((data) => data.lessons.length > 0));
+  assert.deepEqual(index.studyForms, ['заочная', 'очная', 'очно-заочная']);
   const groupTeachers = [...new Set(group.lessons.map((lesson) => lesson.teacher))].filter((name) => name && name !== '—').sort();
   assert.equal(groupTeachers.length, 9);
   assert.deepEqual(index.entities.teachers.map((entry) => entry.name).sort(), [...new Set(allLessons.map((lesson) => lesson.teacher))].filter((name) => name && name !== '—').sort());
   assert.ok(groupTeachers.includes('Самсонов А.А.'));
   assert.ok(group.lessons.filter((lesson) => lesson.subject === 'Информатика').every((lesson) => lesson.teacher === 'Самсонов А.А.'));
   assert.ok(group.lessons.filter((lesson) => lesson.subject === 'История').every((lesson) => lesson.teacher === '—'));
-  assert.deepEqual(index.entities.rooms.map((entry) => entry.name).sort(), [...new Set(allLessons.map((lesson) => lesson.room))].sort());
+  assert.deepEqual(index.entities.rooms.map((entry) => entry.name).sort(), [...new Set(allLessons.map((lesson) => lesson.room))].filter((name) => name && name !== '—' && name !== '-').sort());
 
   const offline = fs.readFileSync(path.join(root, 'rasp-imsit-offline.html'), 'utf8');
   const dataLine = offline.split('\n').find((line) => line.startsWith('const __RASP_DATA__ = '));
